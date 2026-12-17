@@ -90,3 +90,48 @@ def test_tool_call_meta_teaches_the_client_its_session(tmp_path, monkeypatch):
         await mw(types.SimpleNamespace(method="tools/call", params={"name": "whoami", "_meta": {"threadId": A}}, session=None), nxt)
     asyncio.run(go())
     assert started == [A] and lk.state.root.name == A and lk.me.handle == "astra-projects"
+
+
+def test_busy_session_gets_one_combined_delivery_without_what_it_already_read(tmp_path: Path, monkeypatch):
+    from orchestra_mcp import codex as C
+    log = tmp_path / "calls.jsonl"
+    fake = tmp_path / "codex"
+    fake.write_text(f"#!/usr/bin/env python3\nimport json, sys\nopen({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(C, "IDLE_POLL_S", 0.05)
+    state = {"busy": True}
+    monkeypatch.setattr(C, "rollout_path", lambda home, sid: tmp_path / "rollout.jsonl")
+    monkeypatch.setattr(C, "is_busy", lambda path: state["busy"])
+    known: set[str] = set()
+    d = C.notifier(str(fake), lambda: A, lambda: "luxia", known=lambda: known)
+    async def go():
+        await d("info from strands → @astra: VPN is down", {"from": "strands", "kind": "info", "id": "m1"})
+        await d("answer from heimdall-ops → @astra: tunnel dropped", {"from": "heimdall-ops", "kind": "answer", "id": "m2"})
+        await d("answer from kaiko → @astra: exists on node2", {"from": "kaiko", "kind": "answer", "id": "m3"})
+        await asyncio.sleep(0.2)
+        assert not log.exists()  # held while the turn runs: Codex would only hold them itself
+        known.add("m2")  # the session read() it mid-turn
+        state["busy"] = False
+        await asyncio.sleep(0.3)
+    asyncio.run(go())
+    calls = [json.loads(l) for l in log.read_text().splitlines()]
+    assert len(calls) == 1  # one wake, not three turns
+    msg = calls[0][4]
+    assert "2 orchestra deliveries arrived while you were working" in msg and "VPN is down" in msg and "exists on node2" in msg
+    assert "tunnel dropped" not in msg
+
+
+def test_is_busy_reads_the_newest_turn_marker(tmp_path: Path):
+    from orchestra_mcp.codex import is_busy
+    f = tmp_path / "r.jsonl"
+    rec = lambda t: json.dumps({"type": "event_msg", "payload": {"type": t}})
+    f.write_text("\n".join([rec("task_started"), rec("task_complete"), rec("task_started"), '{"type":"response_item","payload":{"type":"message"}}']) + "\n")
+    assert is_busy(f)
+    f.write_text(f.read_text() + rec("task_complete") + "\n")
+    assert not is_busy(f) and not is_busy(tmp_path / "missing.jsonl") and not is_busy(None)
+    import os, time
+    f.write_text(f.read_text() + rec("task_started") + "\n")
+    assert is_busy(f)
+    old = time.time() - 16 * 60
+    os.utime(f, (old, old))
+    assert not is_busy(f)  # an interrupted turn that never wrote task_complete doesn't hold messages forever

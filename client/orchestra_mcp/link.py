@@ -287,6 +287,7 @@ class Link:
         self.last_error: str | None = None
         self.halted: dict | None = None
         self.pushed = 0
+        self.surfaced: set[str] = set()  # message ids the session saw through its own tools (read, get, owed)
         self.usage = UsageTracker()
         self._outbox: list[tuple[str, dict[str, str]]] = []
         self._flusher: asyncio.Task | None = None

@@ -134,7 +134,8 @@ class _StartOnInitialized:
             me = self.link.me
             if me.app == "codex" and me.codex_bin:
                 # Codex drops server notifications: deliver with `codex queue` instead
-                self.link.notify = codex_notifier(me.codex_bin, lambda: self.link.me.session_id, lambda: self.link.operator)
+                self.link.notify = codex_notifier(me.codex_bin, lambda: self.link.me.session_id, lambda: self.link.operator,
+                                                      known=lambda: self.link.surfaced)
             else:
                 self.link.notify = connection_notifier(ctx.session)
         except Exception as exc:
@@ -241,6 +242,7 @@ def build_server(config: Config | None, config_error: str | None = None) -> MCPS
             ts = (await link.get("/api/threads", awaiting=",".join(sorted(link.my_handles()))))["threads"]
         except ToolError:
             return None
+        link.surfaced.update(t["id"] for t in ts)
         return [f"{t['id']} {t['kind']} from {t['from']} → {t['to']}" + (f" (default at {t['deadline'][11:16]}Z)" if t.get("deadline") else "")
                 + (f" · {t['replies']} replies" if t["replies"] else "") + f": {t['first_line']}" for t in ts]
 
@@ -345,6 +347,7 @@ def build_server(config: Config | None, config_error: str | None = None) -> MCPS
         if moving and more and head - after > 200 and not (to_me or topic or kind):
             hint = {"hint": f"{head - scanned_to} more events since your last read(). owed() lists what's waiting on "
                             "your answer in one call; read(to_me=True) narrows to what's addressed to you."}
+        link.surfaced.update(e["id"] for e in out if e.get("id"))
         return {"events": [_line(e, full) for e in out], "more": more, **hint,
                 **({"next": "call read() again for more" if moving else f"read(since='{scanned_to}') for more"} if more else {})}
 
@@ -441,6 +444,7 @@ def build_server(config: Config | None, config_error: str | None = None) -> MCPS
         if not hits:
             raise ToolError(f"no message with id {id!r}")
         out: dict = {"event": _line(hits[0], True)}
+        link.surfaced.add(id)
         try:
             t = await link.get(f"/api/threads/{id}")
             out["thread"] = {k: t[k] for k in ("status", "resolution", "choice", "resolved_by", "resolved_at", "seen_at", "answers", "attachments") if k in t}
