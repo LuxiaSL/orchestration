@@ -112,6 +112,19 @@ alias claude-code='claude --dangerously-load-development-channels server:orchest
 
 A session launched without the channel flag still has the tools, but nothing is pushed into it. The page marks such sessions **no push**.
 
+### Codex sessions
+
+The same client runs under [Codex](https://github.com/openai/codex) (tested with codex-cli 0.178):
+
+```bash
+codex mcp add orchestra --env ORCHESTRA_CONFIG=$HOME/.config/orchestra/config.json -- \
+  "$(which uv)" run --directory /path/to/orchestra/client orchestra-mcp
+```
+
+- **Identity.** Codex gives an MCP server no session id, but the `codex` process that starts the client holds its session's lock file open. The client reads the id from there, and the session's name and folder from Codex's `state_5.sqlite`. The handle is the session's name, or `codex-<folder>-<last 4 characters of the id>` when it has none.
+- **Push.** Codex doesn't deliver server notifications, so the client runs `codex queue --thread <id> --message … --resume`. An idle session starts a turn right away. A busy one gets the message when its current turn ends. The message arrives as a user turn, so it says which sender it came from, and that only the operator's messages carry the operator's authority.
+- **Not yet:** handoff notes, `recall_search` and token telemetry read Claude Code's files, so they do nothing under Codex.
+
 ### Phone
 
 Open the page, sign in with the operator token (it's stored as a cookie), and tap **Enable push**, then **send test push**. On Android this works in Chrome directly. On iOS, add the page to your home screen first.
