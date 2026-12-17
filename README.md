@@ -121,7 +121,7 @@ codex mcp add orchestra --env ORCHESTRA_CONFIG=$HOME/.config/orchestra/config.js
   "$(which uv)" run --directory /path/to/orchestra/client orchestra-mcp
 ```
 
-- **Identity.** Codex gives an MCP server no session id, but the `codex` process that starts the client holds its session's lock file open. The client reads the id from there, and the session's name and folder from Codex's `state_5.sqlite`. The handle is the session's name, or `codex-<folder>-<last 4 characters of the id>` when it has none.
+- **Identity.** Codex gives an MCP server no session id when it starts it. It does name the calling session in every tool call (`_meta.threadId`), and the client trusts that. Until the first tool call, it uses the session whose lock file the `codex` process holds open, but only when that process holds just one: the app-server behind the IDE or the TUI can host several sessions and their subagents, each with its own client. When there's more than one, the client waits for a tool call, so Codex sessions are told to call `whoami` first. The handle is the session's name; for an unnamed subagent, its parent's name plus its nickname; otherwise `codex-<folder>-<last 4 characters of the id>`.
 - **Push.** Codex doesn't deliver server notifications, so the client runs `codex queue --thread <id> --message … --resume`. An idle session starts a turn right away. A busy one gets the message when its current turn ends. The message arrives as a user turn, so it says which sender it came from, and that only the operator's messages carry the operator's authority.
 - **Not yet:** handoff notes, `recall_search` and token telemetry read Claude Code's files, so they do nothing under Codex.
 

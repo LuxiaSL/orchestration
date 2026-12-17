@@ -281,7 +281,8 @@ class Link:
         # The server is the authority on the operator's handle; config is the boot-time guess.
         self.operator = config.operator if config else "operator"
         ident = whoami()
-        self.state = LocalState.load(ident.session_id or ident.handle)
+        # under Codex the session may not be known until the first tool call: hold nothing shared until then
+        self.state = LocalState.load(ident.session_id or (f"pending-{os.getpid()}" if ident.app == "codex" else ident.handle))
         self.connected = False
         self.last_error: str | None = None
         self.halted: dict | None = None
@@ -296,6 +297,19 @@ class Link:
     @property
     def me(self) -> Identity:
         return whoami()
+
+    def rekey(self) -> None:
+        """The session became known (Codex names it in tool calls): use that session's own local state."""
+        ident = whoami()
+        if ident.session_id and self.state.root.name != ident.session_id:
+            old = self.state.root
+            self.state = LocalState.load(ident.session_id)
+            if old.name.startswith("pending-"):
+                try:
+                    import shutil
+                    shutil.rmtree(old)
+                except OSError:
+                    pass
 
     def http(self) -> httpx.AsyncClient:
         if self.config is None:

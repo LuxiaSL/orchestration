@@ -23,6 +23,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
 from .codex import notifier as codex_notifier
+from .identity import learn_codex_thread
 from .link import CLIENT_BUILD, CONTINUITY_DIR, Config, ConfigError, Link, render
 from .attach import AttachError, prepare
 from .recall import Recall, locate
@@ -42,6 +43,8 @@ Talking to {op} (pick the lightest that fits):
 Catching up: owed() first: the open requests/asks addressed to you that you haven't answered (one call, the right start after a compaction or restart). read() gives one line per event (not your own posts) from your read cursor; get(id) for one in full; read(thread=id) for a request and its replies; read(to_me=True), read(topic=...) or since=<seq, id or ISO time> to narrow.
 
 The operator can mark your notes and requests seen without waking you: a seen note is closed (status acked, resolution 'seen'), a seen request stays open for its answer. The next push that wakes you lists what was marked seen since your last wake; whoami's waiting_on and get(id) show it too.
+
+Under Codex: call whoami() once when the session starts. Codex tells orchestra which session you are only in tool calls, so nothing can reach you before your first one.
 
 After a compaction: recall_search(query) and recall_read(line) reach back into your own full transcript (local, never sent) for exact ids, paths, numbers and the user's own words that the summary dropped. send_file(paths, note) hands the operator documents to read (markdown renders on their page); note_human/request_human/ask_human also take files=[paths]. mark(text) flags a moment (the user's exact words, a correction, the thread you're chasing) to be carried verbatim into the next handoff note.
 
@@ -104,22 +107,39 @@ class _StartOnInitialized:
     def __init__(self, link: Link) -> None:
         self.link = link
         self.started = False
+        self.initialized = False
 
     async def __call__(self, ctx: Any, call_next: Any) -> Any:
+        if ctx.method == "tools/call":
+            # Codex names the calling session in every tool call: the only reliable way to know which one we serve
+            meta = (ctx.params or {}).get("_meta") or {}
+            tid = meta.get("threadId") or (meta.get("x-codex-turn-metadata") or {}).get("thread_id")
+            if isinstance(tid, str) and learn_codex_thread(tid):
+                self.link.rekey()
+                if self.initialized and not self.started:
+                    self._start(ctx)
         result = await call_next(ctx)
-        if not self.started and ctx.method == "notifications/initialized":
-            self.started = True
-            try:
-                me = self.link.me
-                if me.app == "codex" and me.codex_bin:
-                    # Codex drops server notifications: deliver with `codex queue` instead
-                    self.link.notify = codex_notifier(me.codex_bin, lambda: self.link.me.session_id, lambda: self.link.operator)
-                else:
-                    self.link.notify = connection_notifier(ctx.session)
-            except Exception as exc:
-                print(f"orchestra-mcp: no push lane ({exc}); tools still work", file=sys.stderr)
-            self.link.start()
+        if ctx.method == "notifications/initialized" and not self.initialized:
+            self.initialized = True
+            me = self.link.me
+            if me.app == "codex" and not me.session_id:
+                print("orchestra-mcp: Codex session not known yet; starting at the first tool call", file=sys.stderr)
+            else:
+                self._start(ctx)
         return result
+
+    def _start(self, ctx: Any) -> None:
+        self.started = True
+        try:
+            me = self.link.me
+            if me.app == "codex" and me.codex_bin:
+                # Codex drops server notifications: deliver with `codex queue` instead
+                self.link.notify = codex_notifier(me.codex_bin, lambda: self.link.me.session_id, lambda: self.link.operator)
+            else:
+                self.link.notify = connection_notifier(ctx.session)
+        except Exception as exc:
+            print(f"orchestra-mcp: no push lane ({exc}); tools still work", file=sys.stderr)
+        self.link.start()
 
 
 # -- server ------------------------------------------------------------------
