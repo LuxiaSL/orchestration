@@ -22,6 +22,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
+from .codex import notifier as codex_notifier
 from .link import CLIENT_BUILD, CONTINUITY_DIR, Config, ConfigError, Link, render
 from .attach import AttachError, prepare
 from .recall import Recall, locate
@@ -109,7 +110,12 @@ class _StartOnInitialized:
         if not self.started and ctx.method == "notifications/initialized":
             self.started = True
             try:
-                self.link.notify = connection_notifier(ctx.session)
+                me = self.link.me
+                if me.app == "codex" and me.codex_bin:
+                    # Codex drops server notifications: deliver with `codex queue` instead
+                    self.link.notify = codex_notifier(me.codex_bin, lambda: self.link.me.session_id, lambda: self.link.operator)
+                else:
+                    self.link.notify = connection_notifier(ctx.session)
             except Exception as exc:
                 print(f"orchestra-mcp: no push lane ({exc}); tools still work", file=sys.stderr)
             self.link.start()
@@ -190,7 +196,7 @@ def build_server(config: Config | None, config_error: str | None = None) -> MCPS
         return {
             "handle": ident.handle, "name": ident.name, "session_id": ident.session_id, "build": CLIENT_BUILD,
             "renamed_from": [h for h in link.my_handles() if h != ident.handle] or None,
-            "identity_source": ident.source, "bus": config.url if config else None,
+            "identity_source": ident.source, "app": ident.app, "bus": config.url if config else None,
             "config_error": config_error, "connected": link.connected, "last_error": link.last_error,
             "push_lane": link.notify is not None, "pushes_delivered": link.pushed,
             "halted": render(link.halted) if link.halted else None,
