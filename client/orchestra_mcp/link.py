@@ -99,6 +99,7 @@ def _client_build() -> str:
 CLIENT_BUILD = _client_build()
 
 HANDOFF_WATCH_S = 5.0
+MAILBOX_KEEP = 200  # held for wait(), newest kept
 SEEN_KEEP = 50  # quiet 'seen' marks held for the next wake
 CHANNEL_KEEP_BYTES = 2 * 1024 * 1024
 CONTINUITY_DIR = Path(os.environ.get("ORCHESTRA_CONTINUITY_DIR")
@@ -288,6 +289,9 @@ class Link:
         self.halted: dict | None = None
         self.pushed = 0
         self.surfaced: set[str] = set()  # message ids the session saw through its own tools (read, get, owed)
+        # messages for this session not yet handed over by wait(): with no push lane (Codex), this is how they arrive
+        self.mailbox: list[dict] = []
+        self._mail = asyncio.Event()
         self.usage = UsageTracker()
         self._outbox: list[tuple[str, dict[str, str]]] = []
         self._flusher: asyncio.Task | None = None
@@ -298,6 +302,21 @@ class Link:
     @property
     def me(self) -> Identity:
         return whoami()
+
+    async def wait_for_mail(self, timeout_s: float) -> list[dict]:
+        """Messages for this session that wait() hasn't handed over yet; blocks up to timeout_s for the first one."""
+        fresh = lambda: [e for e in self.mailbox if e.get("id") not in self.surfaced]
+        self._mail.clear()  # before looking, so a message landing in between still wakes us
+        if not fresh():
+            try:
+                await asyncio.wait_for(self._mail.wait(), timeout_s)
+            except TimeoutError:
+                pass
+            await asyncio.sleep(PUSH_BATCH_S)  # let a burst land together
+        got = fresh()
+        self.surfaced.update(e["id"] for e in got if e.get("id"))
+        self.mailbox = [e for e in self.mailbox if e.get("id") not in self.surfaced]
+        return got
 
     def rekey(self) -> None:
         """The session became known (Codex names it in tool calls): use that session's own local state."""
@@ -624,6 +643,8 @@ class Link:
             self.halted = None
         self.state.save()
         if mine:
+            self.mailbox = (self.mailbox + [ev])[-MAILBOX_KEEP:]
+            self._mail.set()
             if hold is not None:
                 hold.append(ev)
             else:

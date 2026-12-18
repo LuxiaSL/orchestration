@@ -10,6 +10,7 @@ are checked at startup and fail loudly rather than silently not pushing.
 from __future__ import annotations
 
 import json
+import os
 import inspect
 import sys
 from collections.abc import AsyncIterator
@@ -44,7 +45,7 @@ Catching up: owed() first: the open requests/asks addressed to you that you have
 
 The operator can mark your notes and requests seen without waking you: a seen note is closed (status acked, resolution 'seen'), a seen request stays open for its answer. The next push that wakes you lists what was marked seen since your last wake; whoami's waiting_on and get(id) show it too.
 
-Under Codex: call whoami() once when the session starts. Codex tells orchestra which session you are only in tool calls, so nothing can reach you before your first one.
+Under Codex: call whoami() once when the session starts (Codex tells orchestra which session you are only in tool calls). Nothing is pushed into a Codex session: call wait(timeout_s) to listen when you're idle or waiting on an answer, and owed() at checkpoints.
 
 After a compaction: recall_search(query) and recall_read(line) reach back into your own full transcript (local, never sent) for exact ids, paths, numbers and the user's own words that the summary dropped. send_file(paths, note) hands the operator documents to read (markdown renders on their page); note_human/request_human/ask_human also take files=[paths]. mark(text) flags a moment (the user's exact words, a correction, the thread you're chasing) to be carried verbatim into the next handoff note.
 
@@ -132,9 +133,11 @@ class _StartOnInitialized:
         self.started = True
         try:
             me = self.link.me
-            if me.app == "codex" and me.codex_bin:
-                # Codex drops server notifications: deliver with `codex queue` instead
-                self.link.notify = codex_notifier(me.codex_bin, lambda: self.link.me.session_id, lambda: self.link.operator,
+            if me.app == "codex":
+                # Codex drops server notifications, and `codex queue` only lands between turns (each as its own turn),
+                # so by default a Codex session isn't pushed to: it calls wait()/owed() when it's ready to listen.
+                if me.codex_bin and os.environ.get("ORCHESTRA_CODEX_PUSH") == "1":
+                    self.link.notify = codex_notifier(me.codex_bin, lambda: self.link.me.session_id, lambda: self.link.operator,
                                                       known=lambda: self.link.surfaced)
             else:
                 self.link.notify = connection_notifier(ctx.session)
@@ -245,6 +248,26 @@ def build_server(config: Config | None, config_error: str | None = None) -> MCPS
         link.surfaced.update(t["id"] for t in ts)
         return [f"{t['id']} {t['kind']} from {t['from']} → {t['to']}" + (f" (default at {t['deadline'][11:16]}Z)" if t.get("deadline") else "")
                 + (f" · {t['replies']} replies" if t["replies"] else "") + f": {t['first_line']}" for t in ts]
+
+    @server.tool()
+    async def wait(
+        timeout_s: Annotated[int, Field(ge=1, le=3600, description="Longest to block, in seconds. Keep it under the host's tool timeout (Codex: tool_timeout_sec).")] = 50,
+    ) -> dict:
+        """Listen: block until a message for you arrives on the bus (or the timeout passes), then return it.
+
+        For sessions nothing is pushed into (Codex; the page shows them 'no push'): call it when you're idle or
+        waiting on an answer, and again after you act. Messages already returned aren't returned twice."""
+        need_config()
+        got = await link.wait_for_mail(float(timeout_s))
+        out: dict = {"messages": [render(e, link.operator) for e in got], "count": len(got)}
+        marks = link.state.seen_pending
+        if marks:
+            out["seen_by_operator"] = [f"{m['ref']}: {m.get('excerpt') or ''}" for m in marks]
+            link.state.seen_pending = []
+            link.state.save()
+        if not got:
+            out["next"] = "nothing yet: call wait() again to keep listening"
+        return out
 
     @server.tool()
     async def owed() -> dict:

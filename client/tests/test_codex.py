@@ -135,3 +135,26 @@ def test_is_busy_reads_the_newest_turn_marker(tmp_path: Path):
     old = time.time() - 16 * 60
     os.utime(f, (old, old))
     assert not is_busy(f)  # an interrupted turn that never wrote task_complete doesn't hold messages forever
+
+
+def test_wait_hands_over_each_message_once(tmp_path, monkeypatch):
+    import types
+    from orchestra_mcp import link as L
+    monkeypatch.setattr(L, "STATE_ROOT", tmp_path)
+    monkeypatch.setattr(L, "PUSH_BATCH_S", 0.02)
+    monkeypatch.setattr(L.Link, "me", property(lambda self: types.SimpleNamespace(handle="astra", session_id="s-a", app="codex")))
+    lk = L.Link(None)  # no notify: nothing is pushed, as under Codex
+    lk.operator = "luxia"
+    ev = lambda i: {"seq": i, "id": f"m{i}", "kind": "notice", "from": "luxia", "to": "@astra", "body": f"msg {i}"}
+    async def go():
+        assert await lk.wait_for_mail(0.05) == []  # times out empty
+        waiter = asyncio.create_task(lk.wait_for_mail(5))
+        await asyncio.sleep(0.05)
+        await lk._on_event(ev(1))
+        await lk._on_event(ev(2))
+        got = await asyncio.wait_for(waiter, 2)
+        assert [e["id"] for e in got] == ["m1", "m2"]  # woken by the first, the burst together
+        assert await lk.wait_for_mail(0.05) == []  # never twice
+        await lk._on_event({**ev(3), "to": "@someone-else"})
+        assert await lk.wait_for_mail(0.05) == []  # not ours
+    asyncio.run(go())
